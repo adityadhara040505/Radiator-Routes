@@ -1,11 +1,21 @@
 import NextAuth, { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
+import GoogleProvider from 'next-auth/providers/google';
+import GithubProvider from 'next-auth/providers/github';
 import dbConnect from '../../../../lib/mongodb';
 import User from '../../../../models/User';
 import bcrypt from 'bcryptjs';
 
 export const authOptions: NextAuthOptions = {
   providers: [
+    GoogleProvider({
+      clientId: process.env.GOOGLE_CLIENT_ID!,
+      clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+    }),
+    GithubProvider({
+      clientId: process.env.GITHUB_CLIENT_ID!,
+      clientSecret: process.env.GITHUB_CLIENT_SECRET!,
+    }),
     CredentialsProvider({
       name: 'Credentials',
       credentials: {
@@ -34,8 +44,9 @@ export const authOptions: NextAuthOptions = {
           console.log('✅ Auth: User found:', user.email);
 
           if (!user.password) {
-            console.error('❌ Auth: User has no password field (select might have failed)');
-            throw new Error('Invalid email or password');
+            // Probably logged in with Google/OAuth before
+            console.error('❌ Auth: User exists but has no password (likely OAuth user). Use Google login.');
+            throw new Error('Please use Google login for this account.');
           }
 
           const isValid = await bcrypt.compare(
@@ -53,6 +64,7 @@ export const authOptions: NextAuthOptions = {
             id: user._id.toString(),
             email: user.email,
             name: user.name,
+            image: user.image,
           };
         } catch (error: any) {
           console.error('❌ Auth error:', error.message);
@@ -67,14 +79,35 @@ export const authOptions: NextAuthOptions = {
   },
   session: {
     strategy: 'jwt',
-    maxAge: 30 * 24 * 60 * 60, // 30 days
+    maxAge: 2 * 24 * 60 * 60, // 2 days (172800 seconds)
   },
   callbacks: {
-    async jwt({ token, user }) {
+    async signIn({ user, account }) {
+      if (account?.provider === 'google' || account?.provider === 'github') {
+        try {
+          await dbConnect();
+          const u = await User.findOne({ email: user.email });
+          if (!u) {
+            await User.create({
+              email: user.email,
+              name: user.name,
+              image: user.image,
+            });
+            console.log(`✅ Auth: New ${account.provider} user created:`, user.email);
+          }
+        } catch (err) {
+          console.error(`❌ Auth: Error during ${account.provider} signIn:`, err);
+          return false;
+        }
+      }
+      return true;
+    },
+    async jwt({ token, user, account }) {
       if (user) {
         token.id = user.id;
         token.email = user.email;
         token.name = user.name;
+        token.picture = user.image;
       }
       return token;
     },
@@ -83,6 +116,7 @@ export const authOptions: NextAuthOptions = {
         session.user.id = token.id as string;
         session.user.email = token.email as string;
         session.user.name = token.name as string;
+        session.user.image = token.picture as string;
       }
       return session;
     },

@@ -23,7 +23,7 @@ const UserSchema = new Schema<IUser>(
     },
     password: {
       type: String,
-      required: true, // 🔥 REQUIRED
+      required: false, // 🔥 OPTIONAL for OAuth
       select: false,  // 🔐 important
     },
     image: String,
