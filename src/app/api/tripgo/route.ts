@@ -15,9 +15,9 @@ function getTrafficMultiplier(hour: number, mode: string): number {
 function estimateFare(mode: string, distanceM: number, durationSec: number): number {
     const km = distanceM / 1000;
     switch (mode) {
-        case 'drive': return Math.round(km * 8 + (km > 30 ? 150 : 0));
-        case 'auto': return km <= 1.5 ? 23 : Math.round(23 + (km - 1.5) * 14.2);
-        case 'cab': return Math.round(50 + km * 6 + (durationSec / 60) * 1.5);
+        case 'drive': return Math.round(km * 6 + (km > 30 ? 120 : 0)); // fuel cost only
+        case 'auto': return km <= 1.5 ? 23 : Math.round(23 + (km - 1.5) * 14.2); // Mumbai auto meter
+        case 'cab': return Math.round(25 + km * 16 + (durationSec / 60) * 1.5); // Ola/Uber estimate
         default: return 0;
     }
 }
@@ -98,11 +98,24 @@ export async function POST(req: NextRequest) {
             transitRoutes.forEach((tr, i) => {
                 const trainLegs = tr.legs.filter(l => l.type === 'train');
                 const totalStops = trainLegs.reduce((s, l) => s + (l.stops || 0), 0);
-                const trainFare = totalStops <= 3 ? 5 : totalStops <= 8 ? 10 : 15;
+
+                // Mumbai suburban railway fare slabs (2nd class)
+                const trainFare = totalStops <= 3 ? 5
+                    : totalStops <= 5 ? 10
+                        : totalStops <= 8 ? 15
+                            : totalStops <= 12 ? 20
+                                : totalStops <= 16 ? 25
+                                    : 30;
+
                 const autoFares = tr.legs.filter(l => l.type === 'auto').reduce((s, l) => s + (l.fare || 0), 0);
+
+                // Build a descriptive name: "Local Train · WR" or "Local Train · WR→CR"
+                const lineNames = tr.linesBadges.map(b => b.code).join('→');
+                const modeName = `Local Train${lineNames ? ` · ${lineNames}` : ''}`;
+
                 results.push({
-                    type: 'transit', mode: `transit-${i}`, modeName: 'Local Train',
-                    modeColor: '#1a73e8', modeIcon: 'train',
+                    type: 'transit', mode: `transit-${i}`, modeName,
+                    modeColor: trainLegs[0]?.lineColor || '#1a73e8', modeIcon: 'train',
                     totalDistance: Math.round(tr.totalDistance), totalDuration: tr.totalDuration * 60,
                     departureTime: tr.departureTime, arrivalTime: tr.arrivalTime,
                     summary: tr.summary, linesBadges: tr.linesBadges, legs: tr.legs,
@@ -152,8 +165,8 @@ export async function POST(req: NextRequest) {
             trafficInfo: driveTraffic > 1.3 ? 'Heavy traffic' : 'Normal traffic',
         });
 
-        // 5. Auto (short/medium only)
-        if (!isLongDistance) {
+        // 5. Auto (short/medium only, max ~25km in Mumbai)
+        if (!isLongDistance && straightDist < 25000) {
             const autoDuration = Math.round(driveBase.totalDuration * driveTraffic * 1.2);
             results.push({
                 type: 'single', mode: 'auto', modeName: 'Auto', modeColor: '#E8842A', modeIcon: 'auto',

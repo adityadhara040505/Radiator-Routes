@@ -134,6 +134,11 @@ export interface TransitRoute {
     linesBadges: { code: string; color: string }[];
 }
 
+// ── Realistic constraints for showing train routes ──
+const MAX_WALK_TO_STATION_M = 2000;   // Won't suggest a train if the station is > 2 km away from src/dst
+const MIN_TRAIN_STOPS = 3;            // Need at least 3 stops to justify train vs auto/walk
+const MIN_STRAIGHT_DISTANCE_M = 3000; // Source-dest must be > 3 km apart for train to make sense
+
 // Build a transit route: walk → train → (transfer → train →) walk
 export function buildTransitRoute(
     fromLat: number, fromLng: number,
@@ -142,14 +147,29 @@ export function buildTransitRoute(
     const routes: TransitRoute[] = [];
     const now = new Date();
 
-    // Find nearest stations to source and destination
-    const nearSource = findNearestStations(fromLat, fromLng, 4);
-    const nearDest = findNearestStations(toLat, toLng, 4);
+    // Quick check: if source and destination are too close, skip transit entirely
+    const straightDist = haversine(fromLat, fromLng, toLat, toLng);
+    if (straightDist < MIN_STRAIGHT_DISTANCE_M) {
+        return []; // walking or auto will always be better for < 3 km
+    }
+
+    // Find nearest stations — only consider stations within walking range
+    const nearSource = findNearestStations(fromLat, fromLng, 4)
+        .filter(s => s.distance <= MAX_WALK_TO_STATION_M);
+    const nearDest = findNearestStations(toLat, toLng, 4)
+        .filter(s => s.distance <= MAX_WALK_TO_STATION_M);
+
+    // If no stations are reachable on foot, no transit routes
+    if (nearSource.length === 0 || nearDest.length === 0) {
+        return [];
+    }
 
     // Try direct routes on same line
     for (const src of nearSource) {
         for (const dst of nearDest) {
             if (src.line === dst.line && src.name !== dst.name) {
+                const stops = Math.abs(src.index - dst.index);
+                if (stops < MIN_TRAIN_STOPS) continue;  // too few stops
                 const route = buildDirectRoute(fromLat, fromLng, toLat, toLng, src, dst, now);
                 if (route) routes.push(route);
             }
@@ -174,9 +194,19 @@ export function buildTransitRoute(
             const key = r.legs.map(l => `${l.from.name}-${l.to.name}`).join('|');
             if (seen.has(key)) return false;
             seen.add(key);
+
+            // Final sanity check: walk time shouldn't dominate the journey
+            const trainLegs = r.legs.filter(l => l.type === 'train');
+            const walkLegs = r.legs.filter(l => l.type === 'walk');
+            const totalTrainTime = trainLegs.reduce((s, l) => s + l.duration, 0);
+            const totalWalkTime = walkLegs.reduce((s, l) => s + l.duration, 0);
+
+            // If walking takes more time than the train, this route doesn't make sense
+            if (totalWalkTime > totalTrainTime * 1.5) return false;
+
             return true;
         })
-        .slice(0, 4);
+        .slice(0, 3); // max 3 transit options
 }
 
 function buildDirectRoute(
@@ -190,9 +220,17 @@ function buildDirectRoute(
 
     const walkToStation = Math.round(srcStation.distance); // meters
     const walkFromStation = Math.round(dstStation.distance); // meters
+
+    // Reject if either end requires unreasonable walking
+    if (walkToStation > MAX_WALK_TO_STATION_M || walkFromStation > MAX_WALK_TO_STATION_M) return null;
+
     const walkToTime = Math.round((walkToStation / 80)); // ~80m/min walking speed
     const walkFromTime = Math.round((walkFromStation / 80));
     const trainTime = stops * 2.5; // ~2.5 min per station avg for Mumbai locals
+
+    // Reject if walking takes longer than the train ride (pointless route)
+    if ((walkToTime + walkFromTime) > trainTime * 1.5) return null;
+
     const lineInfo = LINE_INFO[srcStation.line];
 
     const direction = srcStation.index < dstStation.index
@@ -277,6 +315,9 @@ function buildTransferRoute(
         const stops1 = Math.abs(srcStation.index - transfer.index);
         const stops2 = Math.abs(transferOnDstLine.index - dstStation.index);
         if (stops1 === 0 || stops2 === 0) continue;
+
+        // Both segments combined must have enough stops to justify a transfer
+        if (stops1 + stops2 < MIN_TRAIN_STOPS + 1) continue;
 
         const walkToStation = Math.round(srcStation.distance);
         const walkFromStation = Math.round(dstStation.distance);

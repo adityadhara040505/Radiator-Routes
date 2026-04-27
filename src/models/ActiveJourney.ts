@@ -37,6 +37,8 @@ export interface IActiveJourney extends mongoose.Document {
     amountPaid: number;          // full upfront payment
     amountDeducted: number;      // deducted so far (leg by leg)
     refundAmount: number;
+    currency: string;            // ISO currency code (INR, USD, etc.)
+    exchangeRate: number;        // rate used at payment time (1 INR = x currency)
     razorpayOrderId: string;
     razorpayPaymentId?: string;
 
@@ -78,6 +80,8 @@ const ActiveJourneySchema = new Schema<IActiveJourney>(
         amountPaid: { type: Number, default: 0 },
         amountDeducted: { type: Number, default: 0 },
         refundAmount: { type: Number, default: 0 },
+        currency: { type: String, default: 'INR' },
+        exchangeRate: { type: Number, default: 1 },
         razorpayOrderId: { type: String },
         razorpayPaymentId: { type: String },
         status: {
