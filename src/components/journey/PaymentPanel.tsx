@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import {
     Shield, CreditCard, CheckCircle, XCircle, Loader, AlertTriangle,
-    Ticket, KeyRound, X, Phone, Car, Star, UserCircle,
+    Ticket, KeyRound, X, Phone, Car, Star, UserCircle, Globe, ChevronDown,
 } from 'lucide-react';
 
 interface Leg {
@@ -24,6 +24,13 @@ interface DriverInfo {
     vehicleNumber: string;
     vehicleModel: string;
     rating: number;
+}
+
+interface CurrencyInfo {
+    rate: number;
+    symbol: string;
+    name: string;
+    flag: string;
 }
 
 interface PaymentPanelProps {
@@ -97,6 +104,45 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
     const geoRef = useRef<NodeJS.Timeout | null>(null);
     const pollRef = useRef<NodeJS.Timeout | null>(null);
 
+    // ── Currency state ──
+    const [selectedCurrency, setSelectedCurrency] = useState('INR');
+    const [currencies, setCurrencies] = useState<Record<string, CurrencyInfo>>({
+        INR: { rate: 1, symbol: '₹', name: 'Indian Rupee', flag: '🇮🇳' },
+    });
+    const [showCurrencyPicker, setShowCurrencyPicker] = useState(false);
+    const currencyPickerRef = useRef<HTMLDivElement>(null);
+
+    // Fetch available currencies on mount
+    useEffect(() => {
+        fetch('/api/currency/rates')
+            .then(r => r.json())
+            .then(data => {
+                if (data.rates) setCurrencies(data.rates);
+            })
+            .catch(() => { /* use default INR */ });
+    }, []);
+
+    // Close currency picker on outside click
+    useEffect(() => {
+        const handleClick = (e: MouseEvent) => {
+            if (currencyPickerRef.current && !currencyPickerRef.current.contains(e.target as Node)) {
+                setShowCurrencyPicker(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClick);
+        return () => document.removeEventListener('mousedown', handleClick);
+    }, []);
+
+    const curInfo = currencies[selectedCurrency] || currencies.INR;
+    const convertAmount = (inrAmount: number) => {
+        if (selectedCurrency === 'INR') return inrAmount;
+        return +(inrAmount * curInfo.rate).toFixed(selectedCurrency === 'JPY' ? 0 : 2);
+    };
+    const formatPrice = (inrAmount: number) => {
+        const converted = convertAmount(inrAmount);
+        return `${curInfo.symbol}${converted}`;
+    };
+
     // Build legs when route changes
     useEffect(() => {
         if (!activeRoute) return;
@@ -134,7 +180,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
             } catch { /* silent */ }
         };
         poll();
-        pollRef.current = setInterval(poll, 8000); // poll every 8s
+        pollRef.current = setInterval(poll, 8000);
     };
 
     // ── Razorpay ──
@@ -157,6 +203,8 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                     source: { name: source, lat: sourceCoords?.lat || 0, lng: sourceCoords?.lng || 0 },
                     destination: { name: destination, lat: destCoords?.lat || 0, lng: destCoords?.lng || 0 },
                     legs, totalCost,
+                    currency: selectedCurrency,
+                    exchangeRate: curInfo.rate,
                 }),
             });
             const data = await res.json();
@@ -173,7 +221,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
             const options = {
                 key: data.razorpayKeyId,
                 amount: data.amount,
-                currency: data.currency,
+                currency: data.currency || 'INR',
                 name: 'Radiator Routes',
                 description: `${source.split(',')[0]} → ${destination.split(',')[0]}`,
                 order_id: data.razorpayOrderId,
@@ -226,7 +274,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                 if (data.distToFrom !== undefined) setDistInfo({ toFrom: data.distToFrom, toTo: data.distToTo });
                 if (data.status === 'completed') { setState('completed'); clearInterval(geoRef.current!); }
                 if (data.events?.includes('driver_notified')) setStatusMsg('🚗 Driver notified — they are on the way!');
-                if (data.events?.includes('payment_deducted')) setStatusMsg(`💳 Fare settled — ₹${data.amountDeducted} deducted.`);
+                if (data.events?.includes('payment_deducted')) setStatusMsg(`💳 Fare settled — ${formatPrice(data.amountDeducted)} deducted.`);
                 if (data.events?.includes('transit_payment_deducted')) setStatusMsg('🎫 Transit fare deducted. Have a great ride!');
             }).catch(console.error);
         };
@@ -246,7 +294,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
             });
             const data = await res.json();
             if (res.ok) {
-                setRefundAmt(data.refundAmount);
+                setRefundAmt(data.refundAmountDisplay ?? data.refundAmount);
                 setState('cancelled');
                 if (geoRef.current) clearInterval(geoRef.current);
                 if (pollRef.current) clearInterval(pollRef.current);
@@ -266,6 +314,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
     const currentLeg = legs[currentLegIdx];
     const currentOtpDisplay = journeyData?.otps?.[currentLegIdx] || currentOtp;
     const isDriverLeg = currentLeg && ['auto', 'taxi', 'cab'].includes(currentLeg.type);
+    const isInternational = selectedCurrency !== 'INR';
 
     return (
         <div className="mt-5 max-w-2xl mx-auto">
@@ -278,14 +327,78 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                             <Ticket className="h-4 w-4" />
                             <span className="text-sm font-bold">Journey Ticket</span>
                         </div>
-                        {state === 'active' && (
-                            <span className="text-xs bg-white/20 px-2 py-0.5 rounded-full flex items-center gap-1">
-                                <div className="w-1.5 h-1.5 bg-green-300 rounded-full animate-pulse" /> ACTIVE
-                            </span>
-                        )}
+                        <div className="flex items-center gap-2">
+                            {isInternational && (
+                                <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full flex items-center gap-1">
+                                    <Globe className="h-3 w-3" /> International
+                                </span>
+                            )}
+                            {state === 'active' && (
+                                <span className="text-xs bg-white/20 px-2 py-0.5 rounded-full flex items-center gap-1">
+                                    <div className="w-1.5 h-1.5 bg-green-300 rounded-full animate-pulse" /> ACTIVE
+                                </span>
+                            )}
+                        </div>
                     </div>
                     <p className="text-[11px] text-white/80">{source.split(',')[0]} → {destination.split(',')[0]}</p>
                 </div>
+
+                {/* ── Currency Selector (only shown before payment) ── */}
+                {(state === 'idle' || state === 'review') && (
+                    <div className="px-4 py-3 border-b border-rs-sand-dark bg-gradient-to-r from-blue-50 to-indigo-50">
+                        <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <Globe className="h-4 w-4 text-indigo-500" />
+                                <span className="text-xs font-semibold text-gray-700">Payment Currency</span>
+                            </div>
+                            <div className="relative" ref={currencyPickerRef}>
+                                <button
+                                    onClick={() => setShowCurrencyPicker(!showCurrencyPicker)}
+                                    className="flex items-center gap-2 px-3 py-1.5 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-800 hover:border-indigo-300 hover:shadow-sm transition-all"
+                                >
+                                    <span className="text-base">{curInfo.flag}</span>
+                                    <span>{selectedCurrency}</span>
+                                    <span className="text-gray-400 text-xs">({curInfo.symbol})</span>
+                                    <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${showCurrencyPicker ? 'rotate-180' : ''}`} />
+                                </button>
+
+                                {showCurrencyPicker && (
+                                    <div className="absolute right-0 top-full mt-1 w-64 bg-white rounded-xl shadow-xl border border-gray-100 z-50 max-h-72 overflow-y-auto">
+                                        <div className="p-2">
+                                            <p className="text-[10px] text-gray-400 uppercase font-bold px-2 py-1.5 tracking-wider">Select Currency</p>
+                                            {Object.entries(currencies).map(([code, info]) => (
+                                                <button
+                                                    key={code}
+                                                    onClick={() => { setSelectedCurrency(code); setShowCurrencyPicker(false); }}
+                                                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all text-left ${code === selectedCurrency
+                                                            ? 'bg-indigo-50 border border-indigo-200'
+                                                            : 'hover:bg-gray-50'
+                                                        }`}
+                                                >
+                                                    <span className="text-lg">{info.flag}</span>
+                                                    <div className="flex-1">
+                                                        <p className="text-sm font-medium text-gray-800">{code}</p>
+                                                        <p className="text-[10px] text-gray-500">{info.name}</p>
+                                                    </div>
+                                                    <span className="text-xs text-gray-400">{info.symbol}</span>
+                                                    {code === selectedCurrency && (
+                                                        <CheckCircle className="h-4 w-4 text-indigo-500 flex-shrink-0" />
+                                                    )}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                        {isInternational && (
+                            <p className="text-[10px] text-indigo-500 mt-2 flex items-center gap-1">
+                                <Shield className="h-3 w-3" />
+                                1 ₹ = {curInfo.rate} {curInfo.symbol} · Secure international payment via Razorpay
+                            </p>
+                        )}
+                    </div>
+                )}
 
                 {/* Notch */}
                 <div className="flex items-center">
@@ -309,7 +422,14 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                                 </div>
                                 <div className="text-right">
                                     {leg.cost > 0
-                                        ? <p className={`text-xs font-bold ${isPast ? 'text-green-600 line-through' : 'text-rs-deep-brown'}`}>₹{leg.cost}</p>
+                                        ? (
+                                            <div>
+                                                <p className={`text-xs font-bold ${isPast ? 'text-green-600 line-through' : 'text-rs-deep-brown'}`}>{formatPrice(leg.cost)}</p>
+                                                {isInternational && (
+                                                    <p className="text-[9px] text-gray-400">₹{leg.cost}</p>
+                                                )}
+                                            </div>
+                                        )
                                         : <p className="text-[10px] text-rs-desert-brown">Free</p>}
                                     <p className="text-[9px] text-rs-desert-brown">{leg.estimatedDuration} min</p>
                                 </div>
@@ -331,11 +451,14 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                 <div className="px-4 py-3 flex items-center justify-between">
                     <div>
                         <p className="text-[10px] text-rs-desert-brown">Total Payment</p>
-                        <p className="text-2xl font-black text-rs-deep-brown">₹{totalCost}</p>
+                        <p className="text-2xl font-black text-rs-deep-brown">{formatPrice(totalCost)}</p>
+                        {isInternational && (
+                            <p className="text-[10px] text-gray-400">≈ ₹{totalCost} INR</p>
+                        )}
                     </div>
                     <div className="text-right">
                         <p className="text-[10px] text-rs-desert-brown">Deducted</p>
-                        <p className="text-lg font-bold text-rs-terracotta">₹{amountDeducted}</p>
+                        <p className="text-lg font-bold text-rs-terracotta">{formatPrice(amountDeducted)}</p>
                     </div>
                 </div>
 
@@ -434,7 +557,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                                 </div>
                             ))}
                         </div>
-                        <p className="text-[10px] text-amber-600 text-center mt-2">Driver enters this OTP to start the ride & process payment</p>
+                        <p className="text-[10px] text-amber-600 text-center mt-2">Driver enters this OTP to start the ride &amp; process payment</p>
                     </div>
                 )}
 
@@ -466,12 +589,17 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                             <div className="flex items-start gap-2 p-3 bg-rs-sand/50 rounded-xl mb-3">
                                 <Shield className="h-4 w-4 text-rs-terracotta mt-0.5 flex-shrink-0" />
                                 <p className="text-xs text-rs-desert-brown">
-                                    Pay <strong>₹{totalCost}</strong> once upfront. Fares deducted per leg as you travel. Unused fare refunded on cancellation.
+                                    Pay <strong>{formatPrice(totalCost)}</strong> once upfront. Fares deducted per leg as you travel. Unused fare refunded on cancellation.
+                                    {isInternational && (
+                                        <span className="block mt-1 text-indigo-500">
+                                            🌍 International payment enabled · Charged in {selectedCurrency}
+                                        </span>
+                                    )}
                                 </p>
                             </div>
                             <button onClick={() => setState('review')}
                                 className="w-full py-3.5 bg-gradient-to-r from-rs-terracotta to-rs-sunset-orange text-white font-bold rounded-xl flex items-center justify-center gap-2 text-sm shadow-md hover:shadow-lg transition-all active:scale-95">
-                                <CreditCard className="h-4 w-4" /> Book & Pay ₹{totalCost}
+                                <CreditCard className="h-4 w-4" /> Book & Pay {formatPrice(totalCost)}
                             </button>
                         </>
                     )}
@@ -479,6 +607,14 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                     {state === 'review' && (
                         <div className="space-y-3">
                             <p className="text-xs text-rs-desert-brown font-medium text-center">Confirm your journey details above</p>
+                            {isInternational && (
+                                <div className="flex items-center justify-center gap-2 p-2 bg-indigo-50 rounded-lg">
+                                    <Globe className="h-3.5 w-3.5 text-indigo-500" />
+                                    <p className="text-[11px] text-indigo-600">
+                                        You'll be charged <strong>{formatPrice(totalCost)}</strong> ({selectedCurrency}) via international payment
+                                    </p>
+                                </div>
+                            )}
                             <button onClick={handleBookNow} disabled={isLoading}
                                 className="w-full py-3.5 bg-gradient-to-r from-rs-terracotta to-rs-sunset-orange text-white font-bold rounded-xl flex items-center justify-center gap-2 text-sm disabled:opacity-50">
                                 {isLoading ? <><Loader className="h-4 w-4 animate-spin" /> Processing...</> : <><CheckCircle className="h-4 w-4" /> Proceed to Payment</>}
@@ -491,6 +627,9 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                         <div className="text-center py-4">
                             <Loader className="h-8 w-8 text-rs-terracotta animate-spin mx-auto mb-2" />
                             <p className="text-sm text-rs-desert-brown">Opening payment gateway...</p>
+                            {isInternational && (
+                                <p className="text-[10px] text-indigo-500 mt-1">Razorpay international checkout · {selectedCurrency}</p>
+                            )}
                         </div>
                     )}
 
@@ -504,7 +643,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                             ) : (
                                 <div className="space-y-2 p-3 bg-red-50 rounded-xl border border-red-200">
                                     <p className="text-xs font-semibold text-red-700 text-center">Cancel this journey?</p>
-                                    <p className="text-[11px] text-red-600 text-center">You'll get a refund of <strong>₹{refundEstimate}</strong></p>
+                                    <p className="text-[11px] text-red-600 text-center">You'll get a refund of <strong>{formatPrice(refundEstimate)}</strong></p>
                                     <div className="flex gap-2">
                                         <button onClick={() => setCancelConfirm(false)} className="flex-1 py-2.5 bg-white border border-gray-200 text-gray-600 rounded-xl text-xs font-bold">Keep Journey</button>
                                         <button onClick={handleCancel} disabled={isLoading}
@@ -523,7 +662,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                                 <CheckCircle className="h-8 w-8 text-green-600" />
                             </div>
                             <h3 className="font-bold text-rs-deep-brown text-lg">Journey Complete!</h3>
-                            <p className="text-xs text-rs-desert-brown mt-1">Total paid: ₹{amountDeducted}</p>
+                            <p className="text-xs text-rs-desert-brown mt-1">Total paid: {formatPrice(amountDeducted)}</p>
                         </div>
                     )}
 
@@ -533,7 +672,7 @@ export default function PaymentPanel({ source, destination, sourceCoords, destCo
                                 <X className="h-8 w-8 text-orange-600" />
                             </div>
                             <h3 className="font-bold text-rs-deep-brown">Journey Cancelled</h3>
-                            <p className="text-xs text-rs-desert-brown mt-1">₹{refundAmt} will be refunded within 5-7 working days</p>
+                            <p className="text-xs text-rs-desert-brown mt-1">{curInfo.symbol}{refundAmt} will be refunded within 5-7 working days</p>
                         </div>
                     )}
                 </div>
